@@ -3,6 +3,7 @@ package com.studylock
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -46,13 +47,21 @@ class MainActivity : Activity() {
     private fun statusLine(): String {
         val mins = prefs.focusMs() / 60_000L
         val done = prefs.doneTasks().count { it in prefs.tasks }
+        val code = prefs.codeTasks()
         val state = if (prefs.isUnlocked()) "UNLOCKED 🎉" else "LOCKED 🔒"
-        return "$state\nFocus: $mins / ${prefs.requiredMin} min   Tasks: $done / ${prefs.tasks.size}"
+        return "$state\nCode: ${code.count { it.solved }} / ${code.size}   Tasks: $done / ${prefs.tasks.size}   Focus: $mins / ${prefs.requiredMin} min"
     }
 
     private fun serviceEnabled(): Boolean {
         val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
         return s.split(':').any { it.startsWith("$packageName/") && it.endsWith("LockService") }
+    }
+
+    private fun field(hint: String, value: String = "", url: Boolean = false) = EditText(this).apply {
+        this.hint = hint
+        setText(value)
+        setSingleLine()
+        if (url) inputType = InputType.TYPE_TEXT_VARIATION_URI
     }
 
     private fun render() {
@@ -64,17 +73,60 @@ class MainActivity : Activity() {
             root.addView(btn("Open accessibility settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         }
 
-        statusView = label(statusLine(), 18f, true)
+        statusView = label(statusLine(), 17f, true)
         root.addView(statusView)
+
+        // ---------------- code problems ----------------
+        root.addView(label("Code problems to solve", 18f, true))
+        val code = prefs.codeTasks()
+        if (code.isEmpty()) root.addView(label("None yet. Add one below, or get suggestions from a lecture.", 14f))
+        for (t in code) {
+            root.addView(label((if (t.solved) "✅ " else "⬜ ") + t.label, 16f).apply {
+                setOnClickListener {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(t.url))) }
+                    catch (e: Exception) { toast("No app can open ${t.url}") }
+                }
+                setOnLongClickListener {
+                    if (locked()) toast("Locked: problems can't be removed until today's work is done.")
+                    else { prefs.removeCode(t); render() }
+                    true
+                }
+            })
+        }
+        root.addView(label("Tap a problem to open it, long-press to remove. Solve on any device; the app checks your account.", 12f))
+        root.addView(btn("Check my solves now") { checkNow() })
+
+        val addUrl = field("Paste a LeetCode / Codeforces / AtCoder problem link", url = true)
+        root.addView(addUrl)
+        root.addView(btn("Add problem") {
+            val t = CodeTask.parseUrl(addUrl.text.toString())
+            if (t == null) toast("Unsupported link. Use leetcode.com, codeforces.com or atcoder.jp problem links.")
+            else { prefs.addCode(t); render() }
+        })
+
+        root.addView(label("Get problems from a lecture", 16f, true))
+        val topic = field("YouTube lecture link, or a topic like \"binary search\"")
+        root.addView(topic)
+        root.addView(btn("Suggest problems") { suggest(topic.text.toString()) })
+
+        root.addView(label("Your usernames (used only to look up accepted solutions)", 16f, true))
+        val lc = field("LeetCode username", prefs.lcUser)
+        val cf = field("Codeforces handle", prefs.cfUser)
+        val ac = field("AtCoder username", prefs.acUser)
+        listOf(lc, cf, ac).forEach { root.addView(it) }
+        root.addView(btn("Save usernames") {
+            prefs.lcUser = lc.text.toString(); prefs.cfUser = cf.text.toString(); prefs.acUser = ac.text.toString()
+            toast("Saved")
+        })
+
+        // ---------------- optional: focus timer ----------------
+        root.addView(label("Optional: focus timer", 18f, true))
         root.addView(btn(if (prefs.sessionActive()) "Stop focus session" else "Start focus session") {
             if (prefs.sessionActive()) prefs.stopSession() else prefs.startSession()
             render()
         })
-        root.addView(label("Time only counts while a session is running (max 3h per session).", 12f))
-
-        // --- daily goal ---
-        root.addView(label("Daily focus goal (minutes)", 16f, true))
-        val goal = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER; setText(prefs.requiredMin.toString()) }
+        root.addView(label("Daily focus goal in minutes (0 = off)", 14f))
+        val goal = field("0", prefs.requiredMin.toString()).apply { inputType = InputType.TYPE_CLASS_NUMBER }
         root.addView(goal)
         root.addView(btn("Save goal") {
             val v = goal.text.toString().toIntOrNull() ?: return@btn
@@ -82,8 +134,8 @@ class MainActivity : Activity() {
             else { prefs.requiredMin = v; render() }
         })
 
-        // --- tasks ---
-        root.addView(label("Today's tasks (long-press to delete)", 16f, true))
+        // ---------------- optional: manual tasks ----------------
+        root.addView(label("Optional: manual tasks (long-press to delete)", 18f, true))
         val done = prefs.doneTasks()
         for (t in prefs.tasks) {
             root.addView(CheckBox(this).apply {
@@ -97,19 +149,47 @@ class MainActivity : Activity() {
                 }
             })
         }
-        val newTask = EditText(this).apply { hint = "e.g. Finish the HackerRank assessment"; setSingleLine() }
+        val newTask = field("e.g. Revise notes")
         root.addView(newTask)
         root.addView(btn("Add task") { prefs.addTask(newTask.text.toString()); render() })
 
-        // --- link ---
-        root.addView(label("Link to your assessment / class (shown on the lock screen)", 16f, true))
-        val url = EditText(this).apply { hint = "https://..."; setSingleLine(); setText(prefs.url) }
-        root.addView(url)
-        root.addView(btn("Save link") { prefs.url = url.text.toString(); toast("Saved") })
-
-        // --- allowed apps ---
-        root.addView(label("While locked, ONLY these ${prefs.allowed.size} apps (plus phone, SMS, keyboard, home screen) work. Everything else is blocked.", 16f, true))
+        // ---------------- allowed apps ----------------
+        root.addView(label("While locked, ONLY ${prefs.allowed.size} apps (plus phone, SMS, keyboard, home screen) work. Everything else is blocked.", 16f, true))
         root.addView(btn("Choose allowed apps") { pickApps() })
+    }
+
+    private fun checkNow() {
+        toast("Checking…")
+        Net.bg(this, { Checker.check(prefs) }) { r ->
+            toast(r.getOrElse { "Check failed: ${it.message}" })
+            render()
+        }
+    }
+
+    private fun suggest(input: String) {
+        if (input.isBlank()) { toast("Paste a YouTube link or type a topic, e.g. binary search"); return }
+        AlertDialog.Builder(this)
+            .setTitle("Difficulty")
+            .setItems(arrayOf("Easy", "Medium", "Hard")) { _, level ->
+                toast("Finding problems…")
+                val exclude = prefs.codeTasks().map { it.id }.toSet()
+                Net.bg(this, { Suggest.find(input, level, exclude) }) { r ->
+                    r.fold({ showSuggestions(it) }, { toast(it.message ?: "Failed") })
+                }
+            }.show()
+    }
+
+    private fun showSuggestions(f: Found) {
+        val checked = BooleanArray(f.tasks.size) { true }
+        AlertDialog.Builder(this)
+            .setTitle("Topic: ${f.topic}")
+            .setMultiChoiceItems(f.tasks.map { it.label }.toTypedArray(), checked) { _, i, c -> checked[i] = c }
+            .setPositiveButton("Add to my list") { _, _ ->
+                f.tasks.filterIndexed { i, _ -> checked[i] }.forEach { prefs.addCode(it) }
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun pickApps() {

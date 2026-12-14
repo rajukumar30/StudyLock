@@ -1,6 +1,7 @@
 package com.studylock
 
 import android.content.Context
+import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,19 +28,48 @@ class Prefs(ctx: Context) {
 
     private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
+    private fun loadCode(): List<CodeTask> = try {
+        val a = JSONArray(sp.getString("code", "[]") ?: "[]")
+        (0 until a.length()).map { CodeTask.fromJson(a.getJSONObject(it)) }
+    } catch (e: Exception) { emptyList() }
+
+    private fun storeCode(l: List<CodeTask>) {
+        val a = JSONArray()
+        l.forEach { a.put(it.toJson()) }
+        sp.edit().putString("code", a.toString()).apply()
+    }
+
     private fun rollover() {
         if (sp.getString("day", "") != today()) {
+            val keep = loadCode().filter { !it.solved } // solved problems are cleared each new day
             sp.edit().putString("day", today()).putLong("focusMs", 0L)
                 .putStringSet("done", emptySet()).putLong("sessionStart", 0L).apply()
+            storeCode(keep)
         }
     }
+
+    // ---- code problems ----
+    var lcUser: String
+        get() = sp.getString("lcUser", "") ?: ""
+        set(v) = sp.edit().putString("lcUser", v.trim()).apply()
+    var cfUser: String
+        get() = sp.getString("cfUser", "") ?: ""
+        set(v) = sp.edit().putString("cfUser", v.trim()).apply()
+    var acUser: String
+        get() = sp.getString("acUser", "") ?: ""
+        set(v) = sp.edit().putString("acUser", v.trim()).apply()
+
+    fun codeTasks(): List<CodeTask> { rollover(); return loadCode() }
+    fun addCode(t: CodeTask) { val l = codeTasks(); if (l.none { it.id == t.id }) storeCode(l + t) }
+    fun removeCode(t: CodeTask) = storeCode(codeTasks().filter { it.id != t.id })
+    fun markSolved(ids: Set<String>) = storeCode(codeTasks().map { if (it.id in ids) it.copy(solved = true) else it })
 
     var allowed: Set<String>
         get() = sp.getStringSet("allowed", null)?.toSet() ?: DEFAULT_ALLOWED
         set(v) = sp.edit().putStringSet("allowed", HashSet(v)).apply()
 
     var requiredMin: Int
-        get() = sp.getInt("requiredMin", 60)
+        get() = sp.getInt("requiredMin", 0)
         set(v) = sp.edit().putInt("requiredMin", v).apply()
 
     var url: String
@@ -89,7 +119,8 @@ class Prefs(ctx: Context) {
     fun isUnlocked(): Boolean {
         val needMs = requiredMin * 60_000L
         val t = tasks
-        if (needMs == 0L && t.isEmpty()) return true // nothing configured -> nothing to earn
-        return focusMs() >= needMs && doneTasks().containsAll(t)
+        val code = codeTasks()
+        if (needMs == 0L && t.isEmpty() && code.isEmpty()) return true // nothing configured -> nothing to earn
+        return focusMs() >= needMs && doneTasks().containsAll(t) && code.all { it.solved }
     }
 }
