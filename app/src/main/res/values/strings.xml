@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">StudyLock</string>
+    <string name="service_desc">Detects when any non-allowed app is opened and shows a lock screen until your daily study goal is done. It does not read screen content.</string>
+</resources>
